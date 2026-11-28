@@ -1,15 +1,18 @@
 import copy
+import math
 from opendbc.can import CANDefine, CANParser
 from opendbc.car import Bus, create_button_events, structs
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.interfaces import CarStateBase
-from opendbc.car.gm.values import DBC, AccState, CruiseButtons, STEER_THRESHOLD, SDGM_CAR, ALT_ACCS, GMFlags
+from opendbc.car.gm.values import CAR, DBC, AccState, CruiseButtons, STEER_THRESHOLD, SDGM_CAR, ALT_ACCS, GMFlags
 
 ButtonType = structs.CarState.ButtonEvent.Type
 TransmissionType = structs.CarParams.TransmissionType
 NetworkLocation = structs.CarParams.NetworkLocation
 
 STANDSTILL_THRESHOLD = 10 * 0.0311
+ECM_SPEED_MAX_AGE_NS = 500_000_000
+ECM_SPEED_UNAVAILABLE_KPH = 0x7fff / 64.
 
 BUTTONS_DICT = {CruiseButtons.RES_ACCEL: ButtonType.accelCruise, CruiseButtons.DECEL_SET: ButtonType.decelCruise,
                 CruiseButtons.MAIN: ButtonType.mainCruise, CruiseButtons.CANCEL: ButtonType.cancel}
@@ -20,7 +23,7 @@ class CarState(CarStateBase):
     super().__init__(CP)
     can_define = CANDefine(DBC[CP.carFingerprint][Bus.pt])
     self.shifter_values = can_define.dv["ECMPRDNL2"]["PRNDL2"]
-    self.cluster_speed_hyst_gap = CV.KPH_TO_MS / 2.
+    self.cluster_speed_hyst_gap = 0. if CP.carFingerprint == CAR.CHEVROLET_SILVERADO else CV.KPH_TO_MS / 2.
     self.cluster_min_speed = CV.KPH_TO_MS / 2.
 
     self.loopback_lka_steering_cmd_updated = False
@@ -72,6 +75,17 @@ class CarState(CarStateBase):
       left_whl_sign * pt_cp.vl["EBCMWheelSpdRear"]["RLWheelSpd"],
       right_whl_sign * pt_cp.vl["EBCMWheelSpdRear"]["RRWheelSpd"],
     )
+    if self.CP.carFingerprint == CAR.CHEVROLET_SILVERADO:
+      # The ECM's native 1/64 km/h signal is only for the speed display. Keep
+      # wheel-derived speed/acceleration for controls, and fall back if it expires.
+      ecm_speed = pt_cp.vl["ECMVehicleSpeed"]
+      speed_kph = ecm_speed["VehicleSpeedKph"]
+      speed_ts = pt_cp.ts_nanos["ECMVehicleSpeed"]["VehicleSpeedKph"]
+      ret.vEgoCluster = ret.vEgo
+      if (speed_ts > 0 and 0 <= pt_cp.last_nonempty_nanos - speed_ts <= ECM_SPEED_MAX_AGE_NS and
+          ecm_speed["VehicleSpeedStatus"] == 0 and math.isfinite(speed_kph) and 0 <= speed_kph < ECM_SPEED_UNAVAILABLE_KPH):
+        ret.vEgoCluster = speed_kph * CV.KPH_TO_MS
+
     # sample rear wheel speeds to match the safety which only uses the rear CAN message
     # standstill=True if ECM allows engagement with brake
     ret.standstill = abs(pt_cp.vl["EBCMWheelSpdRear"]["RLWheelSpd"]) <= STANDSTILL_THRESHOLD and \
@@ -162,6 +176,9 @@ class CarState(CarStateBase):
   @staticmethod
   def get_can_parsers(CP):
     pt_messages = []
+    if CP.carFingerprint == CAR.CHEVROLET_SILVERADO:
+      # Optional display data must not make controls unavailable on CAN dropout.
+      pt_messages += [("ECMVehicleSpeed", float('nan'))]
     if CP.networkLocation == NetworkLocation.fwdCamera:
       pt_messages += [
         ("ASCMLKASteeringCmd", float('nan')),
