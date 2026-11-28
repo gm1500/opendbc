@@ -1,7 +1,7 @@
 import unittest
 
 from opendbc.can import CANPacker
-from opendbc.car import Bus, gen_empty_fingerprint, structs
+from opendbc.car import Bus, apply_hysteresis, gen_empty_fingerprint, structs
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.gm.interface import CarInterface
 from opendbc.car.gm.values import CAR
@@ -41,6 +41,10 @@ class GMHarness:
 
 
 class TestECMDisplaySpeed(unittest.TestCase):
+  def assert_wheel_fallback(self, cs, previous_display):
+    expected = apply_hysteresis(cs.vEgo, previous_display, CV.KPH_TO_MS / 2.)
+    self.assertAlmostEqual(cs.vEgoCluster, expected, places=5)
+
   def test_native_speed_decoding(self):
     h = GMHarness()
     cs = h.tick(ecm=ECM_111_KPH)
@@ -59,18 +63,20 @@ class TestECMDisplaySpeed(unittest.TestCase):
   def test_missing_ecm_does_not_fault_controls(self):
     h = GMHarness()
     for _ in range(120):
+      previous_display = h.interface.CS.out.vEgoCluster
       cs = h.tick()
       self.assertTrue(cs.canValid)
       self.assertFalse(cs.canTimeout)
-      self.assertAlmostEqual(cs.vEgoCluster * CV.MS_TO_KPH, cs.vEgo * CV.MS_TO_KPH, delta=.50001)
+      self.assert_wheel_fallback(cs, previous_display)
 
   def test_stale_speed_falls_back_and_recovers(self):
     h = GMHarness()
     h.tick(ecm=ECM_111_KPH)
     cs = h.tick(elapsed=.5)
     self.assertAlmostEqual(cs.vEgoCluster * CV.MS_TO_KPH, 110.5, places=5)
+    previous_display = cs.vEgoCluster
     cs = h.tick(wheel_kph=50., elapsed=.001)
-    self.assertAlmostEqual(cs.vEgoCluster * CV.MS_TO_KPH, cs.vEgo * CV.MS_TO_KPH, delta=.50001)
+    self.assert_wheel_fallback(cs, previous_display)
     self.assertTrue(cs.canValid)
     self.assertFalse(cs.canTimeout)
     cs = h.tick(ecm=ECM_111_KPH)
@@ -81,8 +87,9 @@ class TestECMDisplaySpeed(unittest.TestCase):
       with self.subTest(payload=payload.hex()):
         h = GMHarness()
         h.tick(ecm=ECM_111_KPH)
+        previous_display = h.interface.CS.out.vEgoCluster
         cs = h.tick(wheel_kph=50., ecm=payload)
-        self.assertAlmostEqual(cs.vEgoCluster * CV.MS_TO_KPH, cs.vEgo * CV.MS_TO_KPH, delta=.50001)
+        self.assert_wheel_fallback(cs, previous_display)
         self.assertTrue(cs.canValid)
         cs = h.tick(ecm=ECM_111_KPH)
         self.assertAlmostEqual(cs.vEgoCluster * CV.MS_TO_KPH, 110.5, places=5)
@@ -113,8 +120,9 @@ class TestECMDisplaySpeed(unittest.TestCase):
         # These cannot occur in a correctly decoded unsigned CAN field, but
         # should never reach the display if the parser supplies a bad value.
         h.interface.can_parsers[Bus.pt].vl["ECMVehicleSpeed"]["VehicleSpeedKph"] = value
+        previous_display = h.interface.CS.out.vEgoCluster
         cs = h.tick(wheel_kph=50.)
-        self.assertAlmostEqual(cs.vEgoCluster * CV.MS_TO_KPH, cs.vEgo * CV.MS_TO_KPH, delta=.50001)
+        self.assert_wheel_fallback(cs, previous_display)
 
   def test_other_gm_platform_keeps_wheel_display(self):
     with_ecm = GMHarness(CAR.CHEVROLET_EQUINOX)
@@ -127,26 +135,21 @@ class TestECMDisplaySpeed(unittest.TestCase):
 
   def test_ecm_jitter_does_not_flicker_the_display(self):
     h = GMHarness()
-    h.tick(ecm=ECM_111_KPH)
-    # Without hysteresis these raw values repeatedly round to 110 and 111.
-    displayed = []
-    for speed in (110.4375, 110.5625) * 30:
-      payload = round(speed * 64).to_bytes(2, "big") + bytes(6)
-      cs = h.tick(ecm=payload, elapsed=.1)
-      displayed.append(round(cs.vEgoCluster * CV.MS_TO_KPH))
-    self.assertEqual(len(set(displayed)), 1)
+    h.tick(ecm=bytes.fromhex("1bd0000000000000"))  # 111.25 -> 110.75 km/h
+    # 110.4375 and 110.5625 straddle the integer-rounding threshold, but the
+    # original half-km/h hold band keeps the estimate at 110.75 km/h.
+    for payload in ("1b9c000000000000", "1ba4000000000000") * 30:
+      cs = h.tick(ecm=bytes.fromhex(payload), elapsed=.1)
+      self.assertAlmostEqual(cs.vEgoCluster * CV.MS_TO_KPH, 110.75, places=5)
+      self.assertEqual(round(cs.vEgoCluster * CV.MS_TO_KPH), 111)
 
   def test_display_tracks_real_acceleration_and_braking(self):
     h = GMHarness()
-    for speeds in ((60., 65., 70., 75.), (70., 65., 60., 55.)):
-      previous = h.interface.CS.out.vEgoCluster * CV.MS_TO_KPH
-      for speed in speeds:
-        payload = round(speed * 64).to_bytes(2, "big") + bytes(6)
-        cs = h.tick(wheel_kph=speed, ecm=payload, elapsed=.1)
-        displayed = cs.vEgoCluster * CV.MS_TO_KPH
-        self.assertAlmostEqual(displayed, speed, delta=.50001)
-        self.assertGreater((displayed - previous) * (speed - previous), 0.)
-        previous = displayed
+    for speed, expected in ((60., 59.5), (65., 64.5), (70., 69.5), (75., 74.5),
+                            (70., 70.5), (65., 65.5), (60., 60.5), (55., 55.5)):
+      payload = round(speed * 64).to_bytes(2, "big") + bytes(6)
+      cs = h.tick(wheel_kph=speed, ecm=payload, elapsed=.1)
+      self.assertAlmostEqual(cs.vEgoCluster * CV.MS_TO_KPH, expected, places=5)
 
   def test_control_state_and_actuation_are_unchanged(self):
     with_ecm, without_ecm = GMHarness(), GMHarness()
