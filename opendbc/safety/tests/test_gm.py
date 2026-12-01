@@ -391,6 +391,66 @@ class TestGmSilveradoLateralOnlySafety(TestGmSilveradoCameraLongitudinalSafety):
         self.assertFalse(self._tx(self._torque_cmd_msg(1)))
         self.assertTrue(self.safety.safety_a.state.lateral_suspended)
 
+  def test_lateral_transient_rearm_never_grants_longitudinal(self):
+    self._enable_lateral()
+    self.safety.safety_set_lateral_request_flags(6)
+    self.assertTrue(self.safety.safety_a.state.lateral_suspended)
+    self.safety.safety_set_lateral_request_flags(11)
+    self.assertTrue(self.safety.safety_a.state.lateral_allowed)
+    self.assertFalse(self.safety.get_controls_allowed())
+    self.assertFalse(self._tx(self._send_gas_msg(1)))
+    self.assertFalse(self._tx(self._send_brake_msg(1)))
+
+  def test_lateral_auto_rearm_cannot_clear_independent_firmware_fault(self):
+    for fault in ('stale_can', 'stale_host', 'invalid_flags', 'gear', 'relay'):
+      with self.subTest(fault=fault):
+        self._reset_safety_hooks()
+        self.safety.set_timer(0)
+        self._enable_lateral()
+        if fault in ('stale_can', 'stale_host'):
+          self.safety.set_timer(600000)
+          self.assertFalse(self._tx(self._torque_cmd_msg(1)))
+        elif fault == 'invalid_flags':
+          self.safety.safety_set_lateral_request_flags(255)
+        elif fault == 'gear':
+          self._rx(self._gear_msg(15))
+        else:
+          self.safety.set_relay_malfunction(True)
+          self.assertFalse(self._tx(self._torque_cmd_msg(1)))
+          self.safety.set_relay_malfunction(False)
+        self._fresh_inputs()
+        self.safety.safety_set_lateral_request_flags(6)
+        self.safety.safety_set_lateral_request_flags(11)
+        self.assertTrue(self.safety.safety_a.state.lateral_suspended)
+        self.assertFalse(self.safety.safety_a.state.lateral_allowed)
+
+  def test_lateral_brake_option_is_steering_only_and_revocable(self):
+    self._enable_lateral()
+    self.safety.safety_set_lateral_request_flags(19)
+    self.safety.set_controls_allowed(True)
+    self._rx(self._speed_msg(10))
+    self._rx(self._user_brake_msg(True))
+    self.assertFalse(self.safety.get_controls_allowed())
+    self.assertTrue(self.safety.safety_a.state.lateral_allowed)
+    self.assertTrue(self._tx(self._torque_cmd_msg(1)))
+    self.assertFalse(self._tx(self._send_gas_msg(1)))
+    self.assertFalse(self._tx(self._send_brake_msg(1)))
+    self.safety.safety_set_lateral_request_flags(3)
+    self.assertFalse(self._tx(self._torque_cmd_msg(1)))
+    self.safety.safety_set_lateral_request_flags(19)
+    self._rx(self._gear_msg(2))
+    self.assertFalse(self._tx(self._torque_cmd_msg(1)))
+
+  def test_lateral_auto_rearm_requires_pedal_release(self):
+    self._enable_lateral()
+    self.safety.safety_set_lateral_request_flags(6)
+    self._rx(self._user_brake_msg(True))
+    self.safety.safety_set_lateral_request_flags(27)
+    self.assertTrue(self.safety.safety_a.state.lateral_suspended)
+    self._rx(self._user_brake_msg(False))
+    self.safety.safety_set_lateral_request_flags(27)
+    self.assertTrue(self.safety.safety_a.state.lateral_suspended)  # no repeated edge
+
   def test_lateral_does_not_grant_longitudinal(self):
     self._enable_lateral()
     self.assertFalse(self._tx(self._send_gas_msg(1)))

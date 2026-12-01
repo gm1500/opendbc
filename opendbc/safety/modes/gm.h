@@ -36,9 +36,10 @@ static void gm_refresh_lateral_permission(void) {
   // A permission that was granted cannot silently recover from a safety fault.
   if (safety.lateral_armed && safety.lateral_enabled && !healthy) {
     safety.lateral_suspended = true;
+    safety.lateral_recovery_blocked = true;
   }
   safety.lateral_allowed = healthy && safety.lateral_enabled && safety.lateral_requested && !safety.lateral_suspended &&
-                           safety.gm_drive_gear && !safety.brake_pressed && !safety.regen_braking;
+                           safety.gm_drive_gear && (safety.lateral_steer_when_braking || (!safety.brake_pressed && !safety.regen_braking));
   if (safety.lateral_allowed) {
     safety.lateral_armed = true;
   }
@@ -70,6 +71,7 @@ static void gm_rx_hook(const CANPacket_t *msg) {
     if (set || res) {
       enter_controls();
       safety.lateral_suspended = false;
+      safety.lateral_recovery_blocked = false;
       if (safety_setup.gm_lateral_only) {
         // Allow the host to observe this physical button before relatching an
         // old host fault snapshot. Fault requests still deny lateral permission.
