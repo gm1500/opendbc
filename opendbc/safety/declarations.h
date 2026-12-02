@@ -287,6 +287,9 @@ typedef struct {
   bool lateral_enabled;
   bool lateral_suspended;
   bool lateral_rearm_grace;
+  bool lateral_recovery_blocked;
+  bool lateral_auto_rearm_prev;
+  bool lateral_steer_when_braking;
   bool gm_drive_gear;
   bool gm_gear_valid;
   uint32_t ts_lateral_request;
