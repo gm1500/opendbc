@@ -1,3 +1,4 @@
+import math
 import numpy as np
 from opendbc.can import CANPacker
 from opendbc.car import Bus, DT_CTRL, structs, ACCELERATION_DUE_TO_GRAVITY
@@ -15,6 +16,20 @@ LongCtrlState = structs.CarControl.Actuators.LongControlState
 CAMERA_CANCEL_DELAY_FRAMES = 10
 # Enforce a minimum interval between steering messages to avoid a fault
 MIN_STEER_MSG_INTERVAL_MS = 15
+
+# Initial grade compensation is qualified for highway driving only.
+GRADE_COMPENSATION_MIN_SPEED = 25.  # m/s
+GRADE_COMPENSATION_MAX_ACCEL = 0.5  # m/s^2 (about 5% grade)
+
+
+def get_sierra_grade_accel(CC, CS):
+  """Validate the separate feedforward at the actuation boundary, independent of its estimator."""
+  grade = CC.gradeCompensation
+  if (not CC.longActive or CC.actuators.longControlState != LongCtrlState.pid or
+      not math.isfinite(CS.out.vEgo) or CS.out.vEgo < GRADE_COMPENSATION_MIN_SPEED or
+      not grade.valid or not math.isfinite(grade.accel) or abs(grade.accel) > GRADE_COMPENSATION_MAX_ACCEL):
+    return 0.
+  return grade.accel
 
 
 class CarController(CarControllerBase):
@@ -44,15 +59,14 @@ class CarController(CarControllerBase):
     self.packer_obj = CANPacker(DBC[self.CP.carFingerprint][Bus.radar])
     self.packer_ch = CANPacker(DBC[self.CP.carFingerprint][Bus.chassis])
 
-  def accel_to_torque(self, accel, CS):
+  def accel_to_torque(self, accel, CS, grade_accel=0.):
     """Converts desired linear acceleration into ACC torque."""
-    # tau = r * (F_linear + F_drag + F_rolling)
+    # tau = r * (F_linear + F_drag + F_rolling + F_grade)
     # Blend rolling resistance from rest to walking speed; do not add launch torque at rest.
     rolling_force = (self.params.ROLLING_RESISTANCE_COEFFICIENT * self.torque_mass * ACCELERATION_DUE_TO_GRAVITY
                      * np.clip(CS.out.vEgo, 0., 1.))
     road_load_force = self.params.DRAG_FORCE_FACTOR * CS.out.vEgo ** 2 + rolling_force
-    return self.torque_wheel_radius * (self.torque_mass * accel + road_load_force)
-
+    return self.torque_wheel_radius * (self.torque_mass * (accel + grade_accel) + road_load_force)
 
   def update(self, CC, CS, now_nanos):
     actuators = CC.actuators
@@ -109,7 +123,10 @@ class CarController(CarControllerBase):
         else:
           if self.sierra_torque:
             accel = np.clip(actuators.accel, self.params.ACCEL_MIN, self.params.ACCEL_MAX)
-            torque = self.accel_to_torque(accel, CS)
+            # Grade compensates an external force, not a change to desired vehicle acceleration.
+            # Apply it before the shared gas/brake allocation and its existing actuation limits.
+            grade_accel = get_sierra_grade_accel(CC, CS)
+            torque = self.accel_to_torque(accel, CS, grade_accel)
             if stopping:
               # LongControl resets feedback here; retain the existing final-stop brake calibration.
               torque = self.torque_wheel_radius * (self.torque_mass * accel + self.params.STOPPING_DRAG_FORCE_FACTOR * CS.out.vEgo ** 2)

@@ -20,11 +20,13 @@ def interface(candidate=CAR.CHEVROLET_SILVERADO, alpha_long=True):
   return ci
 
 
-def command(ci, speed, accel, stopping=False, active=True):
+def command(ci, speed, accel, stopping=False, active=True, grade_accel=0., grade_valid=False):
   ci.CS.out = structs.CarState(vEgo=float(speed), standstill=speed == 0.).as_reader()
   cc = structs.CarControl(enabled=active, longActive=active)
   cc.actuators.accel = float(accel)
   cc.actuators.longControlState = LongCtrlState.stopping if stopping else LongCtrlState.pid
+  cc.gradeCompensation.accel = float(grade_accel)
+  cc.gradeCompensation.valid = grade_valid
   # Isolate a single transmitted longitudinal sample from message decimation.
   ci.CC.frame = 0
   return ci.apply(cc.as_reader(), 1_000_000_000)[0]
