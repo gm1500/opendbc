@@ -71,6 +71,9 @@ class CarControllerParams:
       self.DRAG_FORCE_FACTOR = 0.5 * 1.225 * specs.dragArea
       self.ROLLING_RESISTANCE_COEFFICIENT = specs.rollingResistanceCoefficient
       self.COAST_TORQUE_OFFSET = 100.
+      # Withdraw the coast allowance smoothly over 1 km/h above SET.
+      # Allocation still uses total wheel torque; positive propulsion is unchanged.
+      self.COAST_OVERSPEED_FADE_KPH = 1.
       self.BRAKE_LOOKUP_BP = [self.ACCEL_MIN, -1., -0.5, -0.2, -0.1, 0.]
       self.BRAKE_LOOKUP_V = [self.MAX_BRAKE, 100., 50., 20., 10., 0.]
       self.BRAKE_LOOKUP_V_LOW_SPEED = [self.MAX_BRAKE, 100., 62., 32., 10., 0.]
