@@ -199,7 +199,8 @@ class CarInterface(CarInterfaceBase):
         ret.stopAccel = -0.37
         ret.longitudinalActuatorDelay = 0.5
         ret.longitudinalTuning.kiBP = [2., 5., 10., 40. * CV.KPH_TO_MS, 60. * CV.KPH_TO_MS, 25.]
-        ret.longitudinalTuning.kiV = [0.2, 0.02, 0.005, 0.05, 0.05, 0.001875]
+        # Preserve city feedback while leaving highway gain margin for delayed actuator response.
+        ret.longitudinalTuning.kiV = [0.2, 0.02, 0.005, 0.05, 0.05, 0.02]
         ret.safetyConfigs[0].safetyParam |= (GMSafetyFlags.SILVERADO_TORQUE | GMSafetyFlags.LATERAL_ONLY).value
       CarInterfaceBase.configure_torque_tune(candidate, ret.lateralTuning)
       ret.steerActuatorDelay = 0.27

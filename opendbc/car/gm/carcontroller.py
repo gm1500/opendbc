@@ -68,6 +68,17 @@ class CarController(CarControllerBase):
     road_load_force = self.params.DRAG_FORCE_FACTOR * CS.out.vEgo ** 2 + rolling_force
     return self.torque_wheel_radius * (self.torque_mass * (accel + grade_accel) + road_load_force)
 
+  def get_coast_torque_offset(self, CS):
+    """Withdraw coasting above SET without depending on the grade/integral split."""
+    speed, set_speed_kph = CS.out.vEgo, CS.out.vCruise
+    # vCruise is the planner's actual SET in km/h, not the cluster speed.
+    # Zero/unavailable and the 255 km/h uninitialized sentinel keep the existing allowance.
+    if not (math.isfinite(speed) and math.isfinite(set_speed_kph) and 0. < set_speed_kph < 255.):
+      return self.params.COAST_TORQUE_OFFSET
+    overspeed_weight = np.interp(speed - set_speed_kph * CV.KPH_TO_MS,
+                                [0., self.params.COAST_OVERSPEED_FADE_KPH * CV.KPH_TO_MS], [0., 1.])
+    return self.params.COAST_TORQUE_OFFSET * (1. - overspeed_weight)
+
   def update(self, CC, CS, now_nanos):
     actuators = CC.actuators
     hud_control = CC.hudControl
@@ -138,7 +149,7 @@ class CarController(CarControllerBase):
               speed_weight = np.interp(CS.out.vEgo, [5., 40. * CV.KPH_TO_MS], [0., 1.])
               friction_demand = max((brake_threshold - torque) / (self.torque_wheel_radius * self.torque_mass), 0.)
               brake_weight = np.interp(friction_demand, [0.1, 0.3], [1., 0.])
-              brake_threshold -= self.params.COAST_TORQUE_OFFSET * speed_weight * brake_weight
+              brake_threshold -= self.get_coast_torque_offset(CS) * speed_weight * brake_weight
             brake_accel = min((torque - brake_threshold) / (self.torque_wheel_radius * self.torque_mass), 0)
 
             brake = np.interp(brake_accel, self.params.BRAKE_LOOKUP_BP, self.params.BRAKE_LOOKUP_V)
