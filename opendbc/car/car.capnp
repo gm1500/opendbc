@@ -359,6 +359,14 @@ struct CarControl {
 
   driverMonitoringEscalation @18 :Bool; # trigger the car's stock driver monitoring escalation
 
+  # Optional, qualified road-grade feedforward. Desired kinematic acceleration stays in actuators.accel.
+  gradeCompensation @19 :GradeCompensation;
+
+  struct GradeCompensation {
+    accel @0 :Float32; # m/s^2 of additional tractive effort; positive uphill
+    valid @1 :Bool;   # authorized applied feedforward/handover command; false by default
+  }
+
   cruiseControl @4 :CruiseControl;
   hudControl @5 :HUDControl;
 
